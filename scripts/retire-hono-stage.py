@@ -172,7 +172,7 @@ def remove_cloudflare(targets):
         print("Removed staging cron", flush=True)
     # Remove trigger and ingress dependencies before asking Cloudflare to delete Workers.
     for queue, consumer, script, kind in targets["consumers"]:
-        if script not in WORKERS and not (not script and kind == "http_pull"):
+        if (script and script not in WORKERS) or kind not in ("worker", "http_pull"):
             raise SystemExit("Staging queue has an unexpected consumer")
         cf(f"/queues/{queue}/consumers/{consumer}", "DELETE")
         print("Detached staging queue consumer", flush=True)
