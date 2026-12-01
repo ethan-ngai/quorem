@@ -2,10 +2,6 @@ name: Diagnose production
 on:
   workflow_dispatch:
     inputs:
-      hono_stage_retirement:
-        description: Inventory isolated Hono stage resources, or apply the reviewed inventory SHA
-        type: string
-        default: ""
       neon_idle_history:
         description: Read Neon control-plane suspend history
         type: boolean
@@ -81,28 +77,8 @@ on:
 permissions:
   contents: read
 jobs:
-  retire-hono-stage:
-    if: github.ref == 'refs/heads/dev' && inputs.hono_stage_retirement != ''
-    concurrency: quorem-hono-stage-retirement
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Inventory or retire isolated Hono stage
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
-          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
-          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
-          RETIRE_HONO_STAGE_PLAN: ${{ inputs.hono_stage_retirement == 'plan' && '' || inputs.hono_stage_retirement }}
-        run: |
-          if [ "$RETIRE_HONO_STAGE_PLAN" = "plan" ]; then
-            unset RETIRE_HONO_STAGE_PLAN
-          fi
-          python3 scripts/retire-hono-stage.py
-
   logs:
-    if: ${{ inputs.hono_stage_retirement == '' && inputs.database_analytics_start == '' && !inputs.neon_idle_history && !inputs.idle_smoke && !inputs.mail && !inputs.sql && !inputs.database_load && !inputs.benchmark && !inputs.workload && !inputs.diagnostics && !inputs.hyperdrive && inputs.benchmark_start == '' && (inputs.match_id == '' || inputs.worker_log_start != '') }}
+    if: ${{ inputs.database_analytics_start == '' && !inputs.neon_idle_history && !inputs.idle_smoke && !inputs.mail && !inputs.sql && !inputs.database_load && !inputs.benchmark && !inputs.workload && !inputs.diagnostics && !inputs.hyperdrive && inputs.benchmark_start == '' && (inputs.match_id == '' || inputs.worker_log_start != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
