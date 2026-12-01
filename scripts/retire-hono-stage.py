@@ -125,9 +125,13 @@ def inventory():
             targets["queues"].append([row["queue_name"], row["queue_id"]])
             consumers = cf_list(f"/queues/{row['queue_id']}/consumers")
             for consumer in consumers:
-                if consumer.get("script_name") != STAGE:
-                    raise SystemExit("Staging queue has an unexpected consumer")
-                targets["consumers"].append([row["queue_id"], consumer["consumer_id"]])
+                script = consumer.get("script_name") or consumer.get("service")
+                if isinstance(script, dict):
+                    script = script.get("name")
+                targets["consumers"].append([
+                    row["queue_id"], consumer["consumer_id"], script or "",
+                    consumer.get("type") or "",
+                ])
     for row in cf_list("/hyperdrive/configs"):
         if row["name"] == f"{STAGE}-database":
             targets["hyperdrive"].append([row["name"], row["id"]])
@@ -167,7 +171,9 @@ def remove_cloudflare(targets):
         cf(f"/workers/scripts/{STAGE}/schedules", "PUT", [])
         print("Removed staging cron", flush=True)
     # Remove trigger and ingress dependencies before asking Cloudflare to delete Workers.
-    for queue, consumer in targets["consumers"]:
+    for queue, consumer, script, kind in targets["consumers"]:
+        if script not in WORKERS and not (not script and kind == "http_pull"):
+            raise SystemExit("Staging queue has an unexpected consumer")
         cf(f"/queues/{queue}/consumers/{consumer}", "DELETE")
         print("Detached staging queue consumer", flush=True)
     for kind in ("domains", "queues", "containers", "workers", "hyperdrive", "buckets"):
