@@ -30,6 +30,10 @@ on:
         description: Read production compute settings and aggregate PostgreSQL load
         type: boolean
         default: false
+      install_pg_stat_statements:
+        description: Install pg_stat_statements in the production database and verify it
+        type: boolean
+        default: false
       hyperdrive:
         description: Read Hyperdrive timing and pool metrics for benchmark_start
         type: boolean
@@ -78,7 +82,7 @@ permissions:
   contents: read
 jobs:
   logs:
-    if: ${{ inputs.database_analytics_start == '' && !inputs.neon_idle_history && !inputs.idle_smoke && !inputs.mail && !inputs.sql && !inputs.database_load && !inputs.benchmark && !inputs.workload && !inputs.diagnostics && !inputs.hyperdrive && inputs.benchmark_start == '' && (inputs.match_id == '' || inputs.worker_log_start != '') }}
+    if: ${{ inputs.database_analytics_start == '' && !inputs.neon_idle_history && !inputs.idle_smoke && !inputs.mail && !inputs.sql && !inputs.database_load && !inputs.install_pg_stat_statements && !inputs.benchmark && !inputs.workload && !inputs.diagnostics && !inputs.hyperdrive && inputs.benchmark_start == '' && (inputs.match_id == '' || inputs.worker_log_start != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -107,17 +111,18 @@ jobs:
           QUOREM_BENCHMARK_START: ${{ inputs.benchmark_start }}
         run: python3 scripts/hono-production-hyperdrive-metrics.py
   database-load:
-    if: inputs.database_load
+    if: inputs.database_load || (github.ref == 'refs/heads/main' && inputs.install_pg_stat_statements)
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Read production database load
+      - name: Check production database load
         env:
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
           NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
           NEON_DATABASE_NAME: ${{ vars.NEON_DATABASE_NAME }}
           QUOREM_DATABASE_LOAD: "true"
+          QUOREM_INSTALL_PG_STAT_STATEMENTS: ${{ github.ref == 'refs/heads/main' && inputs.install_pg_stat_statements }}
         run: python3 scripts/profile-production-sql.py
   sql:
     if: ${{ inputs.match_id != '' || inputs.sql || (inputs.benchmark_start != '' && !inputs.hyperdrive && !inputs.probe_benchmark_sandboxes) }}

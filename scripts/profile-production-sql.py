@@ -1,4 +1,4 @@
-"""Fetch a connection URI inside Actions; print only read-only query timing metrics."""
+"""Run bounded production PostgreSQL diagnostics and the optional stats installation."""
 import json
 import os
 import re
@@ -52,8 +52,13 @@ def main():
         raise RuntimeError('Neon did not return a connection URI')
     print('::add-mask::' + uri, flush=True)
     if load:
+        command = ['psql', '-X', '-d', uri, '-v', 'ON_ERROR_STOP=1']
+        if os.environ.get('QUOREM_INSTALL_PG_STAT_STATEMENTS') == 'true':
+            if os.environ.get('GITHUB_REF') != 'refs/heads/main' or database['name'] != 'neondb':
+                raise RuntimeError('Stats installation requires the production database from main')
+            command += ['-f', 'scripts/install-production-pg-stat-statements.sql']
         result = subprocess.run(
-            ['psql', '-X', '-d', uri, '-v', 'ON_ERROR_STOP=1', '-f', 'scripts/production-database-load.sql'],
+            [*command, '-f', 'scripts/production-database-load.sql'],
             env={**os.environ, 'PGCONNECT_TIMEOUT': '10'}, check=False)
         raise SystemExit(result.returncode)
     match = os.environ.get('QUOREM_DIAGNOSTIC_MATCH_ID')
