@@ -61,10 +61,8 @@ const coordinator = nodeCoordinator(
   async (shard) => {
     active++;
     try {
-      for (const id of await receipts.list(shard)) {
-        const status = await receipts.settle(id);
-        if (status === "committed") await receipts.acknowledge(id);
-      }
+      const { committed } = await receipts.inspect(shard);
+      await receipts.acknowledge(committed);
       return await drainDeadlines(
         deadlines,
         (c) =>

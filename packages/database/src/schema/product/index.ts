@@ -66,7 +66,7 @@ export const stage_genesis = pgTable(
     check("stage_genesis_owner_key_check", sql`owner_key_sha256 ~ '^[a-f0-9]{64}$'`),
     check("stage_genesis_migration_check", sql`migration_062_sha256 ~ '^[a-f0-9]{64}$'`),
   ],
-);
+).enableRLS();
 
 export const access_audit = pgTable(
   "access_audit",
@@ -144,7 +144,7 @@ export const execution_attempt_inventory = pgTable(
       sql`octet_length(sandbox_scope) BETWEEN 1 AND 256`,
     ),
   ],
-);
+).enableRLS();
 
 export const entitlement_grants = pgTable(
   "entitlement_grants",
@@ -814,6 +814,9 @@ export const matches = pgTable(
       foreignColumns: [submissions.id],
       name: "matches_review_winning_submission_id_fkey",
     }).onDelete("set null"),
+    index("matches_review_winning_submission")
+      .on(table.review_winning_submission_id)
+      .where(sql`review_winning_submission_id IS NOT NULL`),
     unique("matches_invite_hash_key").on(table.invite_hash),
     check(
       "matches_access_mode_check",
@@ -860,6 +863,7 @@ export const execution_attempt_usage = pgTable(
       foreignColumns: [submissions.id],
       name: "execution_attempt_usage_submission_id_fkey",
     }).onDelete("cascade"),
+    index("execution_attempt_usage_submission").on(table.submission_id),
     check("execution_attempt_usage_seconds_check", sql`seconds >= 0`),
   ],
 );
@@ -1312,19 +1316,26 @@ export const company_question_snapshots = pgTable(
 export const company_question_observations = pgTable(
   "company_question_observations",
   {
-    snapshot_revision: text()
-      .notNull()
-      .references(() => company_question_snapshots.revision, { onDelete: "cascade" }),
-    company_id: bigint({ mode: "bigint" })
-      .notNull()
-      .references(() => companies.id, { onDelete: "restrict" }),
+    snapshot_revision: text().notNull(),
+    company_id: bigint({ mode: "bigint" }).notNull(),
     leetcode_id: integer().notNull(),
     window_rank: smallint().notNull(),
     frequency: doublePrecision().notNull(),
   },
   (table) => [
+    foreignKey({
+      columns: [table.snapshot_revision],
+      foreignColumns: [company_question_snapshots.revision],
+      name: "company_question_observations_snapshot_revision_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.company_id],
+      foreignColumns: [companies.id],
+      name: "company_question_observations_company_id_fkey",
+    }).onDelete("restrict"),
     primaryKey({
       columns: [table.snapshot_revision, table.company_id, table.leetcode_id, table.window_rank],
+      name: "company_question_observations_pkey",
     }),
     index("company_question_observations_problem").on(
       table.snapshot_revision,
@@ -1929,6 +1940,7 @@ export const execution_dispatch_intents = pgTable(
       foreignColumns: [execution_jobs.id],
       name: "execution_dispatch_intents_job_id_fkey",
     }).onDelete("cascade"),
+    index("execution_dispatch_intents_job").on(table.job_id),
     index("execution_dispatch_pending")
       .on(table.available_at, table.id)
       .where(sql`delivered_at IS NULL`),

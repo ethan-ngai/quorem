@@ -124,7 +124,7 @@ describe.skipIf(!url)("workerd catalog against disposable PostgreSQL", () => {
     expect(active).toBe(0);
     const detail = await SELF.fetch(`http://localhost/v1/question-publications/${version}`);
     expect(detail.status).toBe(200);
-    expect(detail.headers.get("X-Fixture-Queries")).toBe("2");
+    expect(detail.headers.get("X-Fixture-Queries")).toBe("1");
     const suggested = await SELF.fetch(`http://localhost/v1/problems?q=${slug}&sort=recommended`);
     expect(suggested.status).toBe(200);
     expect(suggested.headers.get("X-Fixture-Queries")).toBe("11");

@@ -1,4 +1,5 @@
 /** @file private-content.ts @description Authorized transaction-bound private question snapshots. @module problems */
+import { canonicalUuid } from "../uuid.ts";
 import { publicExampleJson } from "./queries/public-projection.ts";
 import { languageRuntime } from "@quorem/execution";
 import { sql } from "drizzle-orm";
@@ -42,7 +43,7 @@ async function readPrivateQuestionContent(
  'attribution',v.attribution,
  'canonicalApproachId',${canonicalApproachProjection(sql`v.id`)},
  'approaches',${approachesProjection(sql`v.id`)})::text AS data
- FROM question_publications v JOIN problems p ON p.id=v.problem_id WHERE v.id::text=${id} AND (p.owner_id=${actorUserId} OR (${allowGlobal} AND p.owner_id IS NULL)) AND (NOT ${currentOnly} OR (v.sealed AND p.current_publication_id=v.id)) ${lock ? sql`FOR SHARE OF p,v` : sql``}`)
+ FROM question_publications v JOIN problems p ON p.id=v.problem_id WHERE v.id=${canonicalUuid(id)} AND (p.owner_id=${actorUserId} OR (${allowGlobal} AND p.owner_id IS NULL)) AND (NOT ${currentOnly} OR (v.sealed AND p.current_publication_id=v.id)) ${lock ? sql`FOR SHARE OF p,v` : sql``}`)
   ).rows;
   if (!rows.length) return undefined;
   const c = content(rows[0].data),

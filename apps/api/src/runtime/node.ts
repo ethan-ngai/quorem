@@ -143,14 +143,7 @@ export async function startNodeRuntime(env: NodeJS.ProcessEnv = process.env) {
 
     const deadlineReceipts = prearmReceipts(run);
     const deadlines = nodeCoordinator(async (shard) => {
-      const ids = await deadlineReceipts.list(shard),
-        committed: string[] = [];
-      let retry = ids.length === 64;
-      for (const id of ids) {
-        const state = await deadlineReceipts.settle(id);
-        if (state === "pending") retry = true;
-        else if (state === "committed") committed.push(id);
-      }
+      const { committed, retry } = await deadlineReceipts.inspect(shard);
       const delay = await drainDeadlines(
         postgresDeadlines(run),
         (candidate) =>
@@ -164,22 +157,15 @@ export async function startNodeRuntime(env: NodeJS.ProcessEnv = process.env) {
         shard,
         shards,
       );
-      for (const id of committed) await deadlineReceipts.acknowledge(id);
+      await deadlineReceipts.acknowledge(committed);
       return retry ? Math.min(delay ?? 1000, 1000) : delay;
     }, report);
     disposers.push(() => deadlines.close());
     const receipts = prearmReceipts(run, "execution");
     const recovery = nodeCoordinator(async (shard) => {
-      const ids = await receipts.list(shard),
-        committed: string[] = [];
-      let retry = ids.length === 64;
-      for (const id of ids) {
-        const state = await receipts.settle(id);
-        if (state === "pending") retry = true;
-        else if (state === "committed") committed.push(id);
-      }
+      const { committed, retry } = await receipts.inspect(shard);
       const result = await dispatchBatch(store, notices, wake, "execution");
-      if (!result.pending) for (const id of committed) await receipts.acknowledge(id);
+      if (!result.pending) await receipts.acknowledge(committed);
       return result.pending || retry ? 1000 : null;
     }, report);
     disposers.push(() => recovery.close());

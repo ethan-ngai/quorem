@@ -8,9 +8,6 @@ describe("prearmed execution admission", () => {
       create: async () => {
         calls.push("receipt");
       },
-      settle: async () => "pending" as const,
-      acknowledge: async () => {},
-      list: async () => [],
     };
     const coordinator = {
       prearm: async () => {
@@ -68,9 +65,6 @@ describe("prearmed execution admission", () => {
       let commits = 0;
       const receipts = {
         create: async () => {},
-        settle: async () => "pending" as const,
-        acknowledge: async () => {},
-        list: async () => [],
       };
       const pending = admitWithRecovery({
         receipts,
@@ -96,9 +90,6 @@ describe("prearmed execution admission", () => {
       admitWithRecovery({
         receipts: {
           create: async () => {},
-          settle: async () => "pending",
-          acknowledge: async () => {},
-          list: async () => [],
         },
         coordinator: { prearm: async () => {}, wake: async () => {} },
         publisher: { send: async () => {} },
@@ -113,9 +104,6 @@ describe("prearmed execution admission", () => {
     let attempts = 0;
     const receipts = {
       create: async () => {},
-      settle: async () => "pending" as const,
-      acknowledge: async () => {},
-      list: async () => [],
     };
     await expect(
       admitWithRecovery({
@@ -144,7 +132,7 @@ it("returns committed admission while the immediate wake is pending or fails", a
   const prearm = vi.fn();
   const commit = vi.fn(async () => 7);
   const options = {
-    receipts: { create, settle: vi.fn(), acknowledge: vi.fn(), list: vi.fn() },
+    receipts: { create },
     coordinator: { prearm, wake: vi.fn() },
     publisher: { send },
     shard: 0,

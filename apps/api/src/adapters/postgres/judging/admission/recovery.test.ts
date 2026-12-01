@@ -91,10 +91,8 @@ describe.skipIf(!url)("execution receipt recovery", () => {
     await execution.create(a, 7);
     await deadline.create(b, 7);
     await actor.prearm(7);
-    expect(await execution.list(7)).toContain(a);
-    expect(await execution.list(7)).not.toContain(b);
-    expect(await deadline.list(7)).toContain(b);
-    expect(await deadline.settle(a)).toBe("abandoned");
+    expect(await execution.inspect(7)).toEqual({ committed: [], retry: true });
+    expect(await deadline.inspect(7)).toEqual({ committed: [], retry: true });
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -105,16 +103,16 @@ describe.skipIf(!url)("execution receipt recovery", () => {
       await expect(actor.alarm()).rejects.toThrow();
       expect(alarm).not.toBeNull();
       await client.query("COMMIT");
-      await deadline.acknowledge(a);
-      expect(await execution.settle(a)).toBe("committed");
+      await deadline.acknowledge([a]);
+      expect(await execution.inspect(7)).toEqual({ committed: [a], retry: false });
       await expect(actor.alarm()).rejects.toThrow("publish unavailable");
-      expect(await execution.settle(a)).toBe("committed");
+      expect(await execution.inspect(7)).toEqual({ committed: [a], retry: false });
       expect(alarm).not.toBeNull();
       unavailable = false;
       await actor.alarm();
-      expect(dispatches).toBe(2);
-      expect(await execution.list(7)).not.toContain(a);
-      expect(await deadline.list(7)).toContain(b);
+      expect(dispatches).toBe(3);
+      expect(await execution.inspect(7)).toEqual({ committed: [], retry: false });
+      expect(await deadline.inspect(7)).toEqual({ committed: [], retry: true });
       await expect(
         run((scope) =>
           scope.transaction({ statementTimeoutMs: 1000, lockTimeoutMs: 1000 }, (tx) =>

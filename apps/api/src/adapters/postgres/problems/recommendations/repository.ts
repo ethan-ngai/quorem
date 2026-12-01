@@ -35,7 +35,7 @@ export async function learningEvents(
     owners === null
       ? sql`JOIN question_publications v ON v.id=e.publication_id JOIN problems p ON p.id=v.problem_id
       JOIN users u ON u.id=e.owner_id WHERE p.owner_id IS NULL AND u.kind='account' AND NOT u.disabled`
-      : sql`WHERE e.owner_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(owners)}::jsonb))`;
+      : sql`WHERE e.owner_id=ANY(${sql.param(owners)}::text[])`;
   const rows = (
     await tx.execute<LearningEvent>(sql`
     WITH sessions AS MATERIALIZED (
@@ -69,7 +69,7 @@ export async function recommendationContext(
   const exposures = owners.length
     ? (
         await tx.execute<{ owner: string; id: string; lastSeen: string }>(
-          sql`SELECT owner_id AS owner,publication_id::text AS id,last_seen_at::text AS "lastSeen" FROM question_exposure WHERE owner_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(owners)}::jsonb))`,
+          sql`SELECT owner_id AS owner,publication_id::text AS id,last_seen_at::text AS "lastSeen" FROM question_exposure WHERE owner_id=ANY(${sql.param(owners)}::text[])`,
         )
       ).rows
     : [];
@@ -89,7 +89,7 @@ export async function learningQuestions(
     await tx.execute<LearningQuestion>(sql`SELECT v.id::text AS id,v.difficulty,
     ARRAY(SELECT tag FROM problem_tags WHERE publication_id=v.id ORDER BY ordinal) AS tags
     FROM question_publications v
-    WHERE v.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)::uuid)`)
+    WHERE v.id=ANY(${sql.param(ids)}::uuid[])`)
   ).rows;
   return rows;
 }

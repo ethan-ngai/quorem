@@ -48,18 +48,10 @@ export class AdmissionRecovery {
       await tx.setAlarm(Date.now() + 1000);
       return { shard, generation };
     });
-    const ids = await this.receipts.list(state.shard);
-    const committed: string[] = [];
-    let retry = ids.length === 64;
-    for (const id of ids) {
-      const status = await this.receipts.settle(id);
-      if (status === "pending") retry = true;
-      if (status === "committed") committed.push(id);
-    }
+    const { committed, retry } = await this.receipts.inspect(state.shard);
     const result = await this.dispatch();
-    if (result.pending) retry = true;
-    if (!result.pending) for (const id of committed) await this.receipts.acknowledge(id);
-    if (!retry)
+    if (!result.pending) await this.receipts.acknowledge(committed);
+    if (!retry && !result.pending)
       await this.storage.transaction(async (tx) => {
         if (((await tx.get<number>("generation")) ?? 0) === state.generation)
           await tx.deleteAlarm();

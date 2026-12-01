@@ -54,7 +54,7 @@ it("recovers a delayed commit, dispatches before ack, and cannot consume deadlin
         );
         await insertExecutionIntent(tx, intent, job);
         await consumePrearm(tx, receipt, shard, "execution");
-        await expect(runDurableObjectAlarm(stub)).rejects.toThrow();
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
       }),
     );
     expect(await runDurableObjectAlarm(stub)).toBe(true);
@@ -66,8 +66,8 @@ it("recovers a delayed commit, dispatches before ack, and cannot consume deadlin
       ),
     ).toBe(job);
     // Publication can race an automatic alarm still acknowledging its committed receipt.
-    await expect.poll(() => execution.settle(receipt), { timeout: 3000 }).toBe("abandoned");
-    expect(await deadline.settle(other)).toBe("pending");
+    await expect.poll(() => execution.inspect(shard), { timeout: 3000 }).toEqual({ committed: [], retry: false });
+    expect(await deadline.inspect(shard)).toEqual({ committed: [], retry: true });
   } finally {
     await run((scope) =>
       scope.transaction({ statementTimeoutMs: 3000, lockTimeoutMs: 1000 }, async (tx) => {

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fenceStageRuntime } from "./hono-stage-recovery-fence.mjs";
 import {
+  configureRestrictedRole,
   deriveStageRole,
   provisionStageRole,
   stageRoleCredentials,
@@ -78,6 +79,12 @@ void test(
         "ALTER TABLE execution_jobs ENABLE TRIGGER execution_attempt_inventory_record",
       );
       await provisionStageRole(operator, runtime, role, password);
+      // Exercise production's reconciliation of an already provisioned runtime role.
+      await operator.query("BEGIN");
+      await operator.query(`GRANT UPDATE ON company_tiers TO "${role}"`);
+      await operator.query(`GRANT SELECT ON runner_input_gc_state TO "${role}"`);
+      await configureRestrictedRole(operator, role, password, () => {}, { existing: true });
+      await operator.query("COMMIT");
       const login = new Client({ connectionString: runtimeURL.href });
       await login.connect();
       try {
@@ -91,6 +98,17 @@ void test(
           ),
         );
         await assert.rejects(login.query("CREATE TABLE public.forbidden(id int)"));
+        await assert.rejects(login.query("SELECT * FROM runner_input_gc_state"));
+        await assert.rejects(login.query("SELECT * FROM quorem_auth.jwks"));
+        await assert.rejects(login.query("UPDATE company_tiers SET tier=tier"));
+        await assert.rejects(
+          login.query("INSERT INTO party_outbox(party_id) VALUES(gen_random_uuid())"),
+        );
+        await assert.rejects(login.query("UPDATE team_outbox SET event_type=event_type"));
+        await assert.rejects(login.query("SELECT last_value FROM party_outbox_sequence_seq"));
+        await login.query("SELECT * FROM company_tiers LIMIT 1");
+        await login.query("UPDATE party_outbox SET published_at=clock_timestamp() WHERE false");
+        await login.query("UPDATE team_outbox SET dispatch_until=clock_timestamp() WHERE false");
         await login.query("SELECT * FROM users LIMIT 1");
         await login.query('SELECT * FROM quorem_auth."user" LIMIT 1');
       } finally {
@@ -141,6 +159,8 @@ void test(
       await import("../packages/database/src/core/index.ts");
     const { postgresClaims } =
       await import("../apps/api/src/adapters/postgres/judging/worker/claim.ts");
+    const { postgresDispatch } =
+      await import("../apps/api/src/adapters/postgres/events/dispatch.ts");
     const { once } = await import("node:events");
     const operator = new Pool({ connectionString: raw.href });
     const runtimeURL = new URL(raw);
@@ -241,6 +261,17 @@ void test(
       });
       try {
         const run = (fn) => withNodeConnection(pool, { lifetimeMs: 10000 }, fn);
+        const party = randomUUID();
+        await pool.query(
+          "INSERT INTO parties(id,host_owner_id,invite_hash,settings) SELECT $1::uuid,id,$1::uuid::text,'{}'::jsonb FROM users WHERE display_name=$2",
+          [party, user],
+        );
+        await pool.query("UPDATE parties SET version=version+1 WHERE id=$1", [party]);
+        const outbox = postgresDispatch(run);
+        const notices = await outbox.claim("party", 4, 1000);
+        const notice = notices.find((entry) => entry.notice?.aggregateId === party);
+        assert.ok(notice);
+        assert.equal(await outbox.acknowledge(notice), true);
         const claims = postgresClaims(run, {
           inputProtocol: "manifest-v1",
           resumable: true,
@@ -257,6 +288,18 @@ void test(
           job_id: claimed.jobId,
           sandbox_scope: "scope-fixture",
         });
+        const runtime = await pool.connect();
+        try {
+          await operator.query(`GRANT SELECT ON execution_attempt_inventory TO "${nextRole}"`);
+          assert.equal(
+            (await runtime.query("SELECT count(*)::int AS n FROM execution_attempt_inventory"))
+              .rows[0].n,
+            0,
+          );
+        } finally {
+          runtime.release();
+          await operator.query(`REVOKE SELECT ON execution_attempt_inventory FROM "${nextRole}"`);
+        }
       } finally {
         await pool.end();
       }

@@ -470,9 +470,9 @@ describe.skipIf(!url)("workspace admission in PostgreSQL", () => {
     expect((await pool.query("SELECT 1 FROM execution_jobs WHERE id=$1", [jobId])).rowCount).toBe(
       1,
     );
-    expect(await receipts.settle(receiptId)).toBe("committed");
+    expect(await receipts.inspect(22)).toEqual({ committed: [receiptId], retry: false });
     await actor.alarm();
     expect(sent).toContain(jobId);
-    expect(await receipts.settle(receiptId)).toBe("abandoned");
+    expect(await receipts.inspect(22)).toEqual({ committed: [], retry: false });
   });
 });

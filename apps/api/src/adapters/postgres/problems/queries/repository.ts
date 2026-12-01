@@ -43,9 +43,11 @@ import type {
 import type { ProblemQueries } from "../../../../modules/problems/ports.ts";
 import {
   catalogCompanyMembership,
+  hasCatalogCompany,
   joinCompanyEvidence,
   readCompanySnapshot,
 } from "./company-evidence.ts";
+import { canonicalUuid } from "../../uuid.ts";
 
 export type ReadScope = <T>(
   read: (scope: Pick<ConnectionScope, "transaction">) => Promise<T>,
@@ -109,14 +111,7 @@ function catalogWhere(actor: ProblemActor | undefined, f: CatalogFilter): SQL {
       )}`
     : sql``;
   const companies = f.company
-    ? sql`AND ${matchValues(
-        f.company,
-        f.companyMatch,
-        sql`EXISTS (
-          SELECT 1 FROM ${catalogCompanyMembership} pc JOIN companies c ON c.id=pc.company_id
-          WHERE pc.problem_id=p.id AND c.name=selected.value
-        )`,
-      )}`
+    ? sql`AND ${matchValues(f.company, f.companyMatch, hasCatalogCompany(sql`selected.value`))}`
     : sql``;
   return sql`${catalogVisibility(actor, f.library)} AND ${catalogKind(f)} AND v.id=p.current_publication_id
     AND (${f.query}='' OR strpos(lower(v.title||' '||p.slug),lower(${f.query}))>0
@@ -279,7 +274,7 @@ async function readCatalog(tx: Transaction, actor: ProblemActor | undefined, f: 
       }
     >(
       recommendedIds
-        ? sql`SELECT ${rowProjection} ${from} WHERE ${where} AND v.id::text IN (SELECT jsonb_array_elements_text(${JSON.stringify(recommendedIds)}::jsonb))`
+        ? sql`SELECT ${rowProjection} ${from} WHERE v.id=ANY(${sql.param(recommendedIds)}::uuid[])`
         : sql`SELECT ${rowProjection}${groupProjection}${progressProjection}${evidenceProjection} ${from}
           ${groupJoin} ${evidenceJoin} WHERE ${where} ${groupFilter}
           ORDER BY ${groupOrdering}${ordering} LIMIT ${f.limit} OFFSET ${offset}::bigint`,
@@ -398,18 +393,23 @@ async function byValue(
   byId: boolean,
 ): Promise<string | null> {
   const select = byId
-    ? sql`v.id::text=${value}`
+    ? sql`v.id=${canonicalUuid(value)}`
     : sql`p.slug=${value} AND v.id=p.current_publication_id`;
+  return readDetail(tx, actor, sql`${select} AND ${visible(actor, byId)}`);
+}
+
+async function readDetail(tx: Transaction, actor: ProblemActor | undefined, where: SQL) {
   const rows = (
-    await tx.execute<Projected>(
-      sql`SELECT ${detailProjection} AS data,v.lossless_public AS lossless ${from} WHERE ${select} AND ${visible(actor, byId)} LIMIT 1`,
+    await tx.execute<Projected & { restricted: boolean }>(
+      sql`SELECT v.id::text AS id,${detailProjection} AS data,v.lossless_public AS lossless,
+        ${actor?.userId ? sql`EXISTS (${restrictedTopicPublications(actor.userId, sql`v.id`)})` : sql`false`} AS restricted
+        ${from} WHERE ${where} LIMIT 1`,
     )
   ).rows;
-  return rows.length
-    ? stringifyLosslessJson(
-        redactMatchTopics(await restrictedTopicIds(tx, actor), [projected(rows[0])])[0],
-      )
-    : null;
+  const row = rows[0];
+  if (!row) return null;
+  const value = projected(row);
+  return stringifyLosslessJson(row.restricted ? redactMatchTopics([row.id], [value])[0] : value);
 }
 /** Projects a publication after the caller has authorized its specific context. */
 export async function projectAuthorizedPublication(
@@ -417,16 +417,7 @@ export async function projectAuthorizedPublication(
   id: string,
   actor?: ProblemActor,
 ): Promise<string | null> {
-  const rows = (
-    await tx.execute<Projected>(
-      sql`SELECT ${detailProjection} AS data,v.lossless_public AS lossless ${from} WHERE v.id::text=${id} LIMIT 1`,
-    )
-  ).rows;
-  return rows.length
-    ? stringifyLosslessJson(
-        redactMatchTopics(await restrictedTopicIds(tx, actor), [projected(rows[0])])[0],
-      )
-    : null;
+  return readDetail(tx, actor, sql`v.id=${canonicalUuid(id)}`);
 }
 async function readEditorials(
   tx: Transaction,
@@ -435,6 +426,7 @@ async function readEditorials(
   complexityOnly: boolean,
 ): Promise<string> {
   const who = owner(actor);
+  const publication = canonicalUuid(id);
   const rows = (
     await tx.execute<{
       staged: boolean | null;
@@ -442,11 +434,11 @@ async function readEditorials(
       allowComplexity: boolean;
       matchAcceptance: string | null;
     }>(sql`SELECT
- (SELECT v.odyssey IS NOT NULL FROM question_publications v JOIN problems p ON p.id=v.problem_id WHERE v.id::text=${id} AND ${visible(actor, true)} LIMIT 1) AS staged,
- EXISTS(SELECT 1 FROM match_participants mp JOIN matches m ON m.id=mp.match_id WHERE ${who}<>'' AND mp.owner_id=${who} AND m.publication_id::text=${id} AND m.state IN ('active','finalizing')) AS active,
- EXISTS(SELECT 1 FROM match_reservations r JOIN matches m ON m.id=r.match_id WHERE ${who}<>'' AND r.owner_id=${who} AND m.publication_id::text=${id} AND m.state IN ('active','finalizing') AND (m.rules->'assistance'->'complexity'->>'access'='free' OR EXISTS(SELECT 1 FROM match_participants mp JOIN match_rule_events e ON e.match_id=mp.match_id AND e.competitor_id=COALESCE(mp.competitor_id,mp.owner_id) WHERE mp.match_id=m.id AND mp.owner_id=${who} AND e.kind='complexity' AND e.resource_key='complexity'))) AS "allowComplexity",
+ (SELECT v.odyssey IS NOT NULL FROM question_publications v JOIN problems p ON p.id=v.problem_id WHERE v.id=${publication} AND ${visible(actor, true)} LIMIT 1) AS staged,
+ EXISTS(SELECT 1 FROM match_participants mp JOIN matches m ON m.id=mp.match_id WHERE ${who}<>'' AND mp.owner_id=${who} AND m.publication_id=${publication} AND m.state IN ('active','finalizing')) AS active,
+ EXISTS(SELECT 1 FROM match_reservations r JOIN matches m ON m.id=r.match_id WHERE ${who}<>'' AND r.owner_id=${who} AND m.publication_id=${publication} AND m.state IN ('active','finalizing') AND (m.rules->'assistance'->'complexity'->>'access'='free' OR EXISTS(SELECT 1 FROM match_participants mp JOIN match_rule_events e ON e.match_id=mp.match_id AND e.competitor_id=COALESCE(mp.competitor_id,mp.owner_id) WHERE mp.match_id=m.id AND mp.owner_id=${who} AND e.kind='complexity' AND e.resource_key='complexity'))) AS "allowComplexity",
  (SELECT COALESCE(m.rules->>'acceptance','efficient') FROM match_reservations r
-   JOIN matches m ON m.id=r.match_id WHERE r.owner_id=${who} AND m.publication_id::text=${id}
+   JOIN matches m ON m.id=r.match_id WHERE r.owner_id=${who} AND m.publication_id=${publication}
    AND m.state IN ('active','finalizing') LIMIT 1) AS "matchAcceptance"`)
   ).rows;
   const state = rows[0];
@@ -485,12 +477,15 @@ export async function readCandidates(
   tx: Transaction,
   actor: ProblemActor,
   criteria: CandidateCriteria,
+  { sealed = false, candidate }: { sealed?: boolean; candidate?: string } = {},
 ) {
   const selection = sql`SELECT v.id::text AS id,v.sql_config IS NOT NULL AND v.sql_config <> 'null'::jsonb AS sql FROM question_publications v JOIN problems p ON p.id=v.problem_id`;
+  const eligibility = sql`${sealed ? sql`AND v.sealed` : sql``}
+    ${candidate ? sql`AND v.id=${canonicalUuid(candidate)}` : sql``}`;
   if (criteria.selectedPublicationId)
     return (
       await tx.execute<{ id: string; sql: boolean }>(
-        sql`${selection} WHERE v.id::text=${criteria.selectedPublicationId} AND (p.owner_id IS NULL OR (${actor.userId}<>'' AND p.owner_id=${actor.userId})) ORDER BY v.id`,
+        sql`${selection} WHERE v.id=${canonicalUuid(criteria.selectedPublicationId)} AND (p.owner_id IS NULL OR (${actor.userId}<>'' AND p.owner_id=${actor.userId})) ${eligibility} ORDER BY v.id`,
       )
     ).rows;
   const filter: CatalogFilter = {
@@ -510,7 +505,7 @@ export async function readCandidates(
   };
   return (
     await tx.execute<{ id: string; sql: boolean }>(
-      sql`${selection} WHERE ${catalogWhere(actor, filter)} ORDER BY v.id`,
+      sql`${selection} WHERE ${catalogWhere(actor, filter)} ${eligibility} ORDER BY v.id`,
     )
   ).rows;
 }

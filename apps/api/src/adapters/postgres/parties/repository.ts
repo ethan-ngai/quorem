@@ -37,7 +37,7 @@ export function partyRepository(
   inviteKey: Uint8Array,
   coordinator: Coordinator,
   shards: number,
-  receipts: Receipts,
+  receipts: Pick<Receipts, "create">,
   guestCreation = false,
 ): Parties {
   const transact = <T>(fn: (tx: Transaction) => Promise<T>) =>

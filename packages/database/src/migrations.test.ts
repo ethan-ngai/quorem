@@ -139,11 +139,18 @@ await test("migration and catalog parity on disposable database", { skip: !url }
         real: "float4",
         jsonb: "jsonb",
         bytea: "bytea",
+        date: "date",
         "text[]": "_text",
         "timestamp with time zone": "timestamptz",
       };
       for (const table of tables) {
         const config = getTableConfig(table);
+        const { rows: [relation] } = await pool.query<{ relrowsecurity: boolean }>(
+          `SELECT c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+           WHERE n.nspname=$1 AND c.relname=$2`,
+          [namespace, config.name],
+        );
+        assert.equal(config.enableRLS, relation.relrowsecurity, `${namespace}.${config.name} RLS`);
         for (const col of config.columns) {
           const row = actual.rows.find(
             (row) => row.table_name === config.name && row.column_name === col.name,

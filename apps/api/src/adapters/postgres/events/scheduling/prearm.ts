@@ -1,10 +1,11 @@
 /** @file prearm.ts @description Durable activation receipts and lock-fenced cleanup. @module events */
 import { sql } from "drizzle-orm";
 import type { ConnectionScope, Transaction } from "@quorem/database/core";
+import type { Receipts } from "../../../../modules/events/scheduling/scheduling.ts";
 type Run = <T>(fn: (scope: ConnectionScope) => Promise<T>) => Promise<T>;
 const options = { statementTimeoutMs: 5000, lockTimeoutMs: 1000 };
 export type ReceiptPurpose = "deadline" | "execution";
-export function prearmReceipts(run: Run, purpose: ReceiptPurpose = "deadline") {
+export function prearmReceipts(run: Run, purpose: ReceiptPurpose = "deadline"): Receipts {
   return {
     async create(id: string, shard: number) {
       if (!Number.isInteger(shard) || shard < 0 || shard > 255)
@@ -17,51 +18,43 @@ export function prearmReceipts(run: Run, purpose: ReceiptPurpose = "deadline") {
         }),
       );
     },
-    // Lock waits and database outages are retryable, never evidence of abandonment.
-    async settle(id: string): Promise<"committed" | "pending" | "abandoned"> {
-      return run((scope) =>
-        scope.transaction(options, async (tx) => {
-          const result = await tx.execute(
-            sql`SELECT committed_at IS NOT NULL AS committed, expires_at <= clock_timestamp() AS expired FROM deadline_prearms WHERE id=${id}::uuid AND purpose=${purpose} FOR UPDATE`,
-          );
-          const row = result.rows[0];
-          if (!row) return "abandoned";
-          if (row.committed) return "committed";
-          if (!row.expired) return "pending";
-          await tx.execute(
-            sql`DELETE FROM deadline_prearms WHERE id=${id}::uuid AND purpose=${purpose} AND committed_at IS NULL AND expires_at <= clock_timestamp()`,
-          );
-          return "abandoned";
-        }),
-      );
-    },
-    async acknowledge(id: string) {
+    async acknowledge(ids) {
+      if (!ids.length) return;
+      if (ids.length > 64) throw new RangeError("Invalid receipt acknowledgement");
       await run((scope) =>
         scope.transaction(options, async (tx) => {
           await tx.execute(
-            sql`DELETE FROM deadline_prearms WHERE id=${id}::uuid AND purpose=${purpose} AND committed_at IS NOT NULL`,
+            sql`DELETE FROM deadline_prearms WHERE id=ANY(${sql.param(ids)}::uuid[]) AND purpose=${purpose} AND committed_at IS NOT NULL`,
           );
         }),
       );
     },
-    async list(shard: number, limit = 64) {
-      if (
-        !Number.isInteger(shard) ||
-        shard < 0 ||
-        shard > 255 ||
-        !Number.isInteger(limit) ||
-        limit < 1 ||
-        limit > 64
-      )
+    async inspect(shard) {
+      if (!Number.isInteger(shard) || shard < 0 || shard > 255)
         throw new RangeError("Invalid receipt scan");
       return run((scope) =>
-        scope.transaction({ ...options, readOnly: true }, async (tx) =>
-          (
-            await tx.execute(
-              sql`SELECT id::text FROM deadline_prearms WHERE purpose=${purpose} AND shard=${shard} ORDER BY expires_at,id LIMIT ${limit}`,
+        scope.transaction(options, async (tx) => {
+          // Skipped locks may belong to an in-flight activation. Always retry those receipts.
+          const { rows } = await tx.execute<{ committed: string[]; retry: boolean }>(sql`
+            WITH candidates AS MATERIALIZED (
+              SELECT id FROM deadline_prearms WHERE purpose=${purpose} AND shard=${shard}
+              ORDER BY expires_at,id LIMIT 64
+            ), locked AS MATERIALIZED (
+              SELECT r.id,r.committed_at,r.expires_at FROM candidates c JOIN deadline_prearms r USING(id)
+              ORDER BY r.id FOR UPDATE OF r SKIP LOCKED
+            ), checked AS MATERIALIZED (
+              SELECT id,committed_at IS NOT NULL AS committed,expires_at<=clock_timestamp() AS expired
+              FROM locked
+            ), discarded AS (
+              DELETE FROM deadline_prearms r USING checked c
+              WHERE r.id=c.id AND NOT c.committed AND c.expired
             )
-          ).rows.map((row) => String(row.id)),
-        ),
+            SELECT COALESCE(array_agg(id::text) FILTER (WHERE committed),ARRAY[]::text[]) AS committed,
+              (SELECT count(*) FROM candidates)>=64 OR count(*)<(SELECT count(*) FROM candidates)
+                OR COALESCE(bool_or(NOT committed AND NOT expired),false) AS retry
+            FROM checked`);
+          return rows[0];
+        }),
       );
     },
   };

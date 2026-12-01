@@ -16,7 +16,7 @@ interface Result {
 export interface AdmissionDependencies {
   identify(request: Request): Promise<Principal | undefined>;
   guestExecution: boolean;
-  receipts: Receipts;
+  receipts: Pick<Receipts, "create">;
   coordinator: Coordinator;
   publisher: ExecutionWakePublisher;
   shard: number;

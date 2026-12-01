@@ -13,9 +13,8 @@ export interface Coordinator {
 }
 export interface Receipts {
   create(id: string, shard: number): Promise<void>;
-  settle(id: string): Promise<"committed" | "pending" | "abandoned">;
-  acknowledge(id: string): Promise<void>;
-  list(shard: number, limit?: number): Promise<string[]>;
+  inspect(shard: number): Promise<{ committed: string[]; retry: boolean }>;
+  acknowledge(ids: readonly string[]): Promise<void>;
 }
 export type Reconcile = (candidate: DeadlineCandidate) => Promise<void>;
 
@@ -26,7 +25,7 @@ export function matchDeadlineShard(id: string, shards: number) {
 
 /** The activation consumes its receipt inside its own transaction. */
 export async function activateDeadline<T>(
-  receipts: Receipts,
+  receipts: Pick<Receipts, "create">,
   coordinator: Coordinator,
   shard: number,
   activate: (id: string) => Promise<T>,
@@ -53,7 +52,8 @@ export async function drainDeadlines(
 ): Promise<number | null> {
   const candidates = await store.candidates(shard, shards, limit);
   for (const candidate of candidates) await reconcile(candidate);
+  if (candidates.length === limit) return 100;
   const delay = await store.delay(shard, shards);
   // Locked rows and work arriving during the drain require another bounded pass.
-  return candidates.length === limit ? 100 : delay === null ? null : Math.max(100, delay);
+  return delay === null ? null : Math.max(100, delay);
 }

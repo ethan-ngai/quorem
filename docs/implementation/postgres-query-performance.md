@@ -1,8 +1,32 @@
 # PostgreSQL hot queries
 
+## December 2026 audit
+
+On December 1, Neon suspended after five idle minutes. The primary was configured for 0.25–3 CU. PostgreSQL reported autovacuum enabled, 4 MiB `work_mem`, 901 server connections allowed, four cumulative temporary files, zero recorded deadlocks, and zero other client backends at the snapshot. The two largest cumulative sequential-read totals, 2.93 billion rows on runner snapshot cases and 2.13 billion on runner job inputs, were identical ten minutes later. That mostly quiet window does not attribute historical scans to current SQL. The active 15-minute sample logged two deadline alarms with 31 and 40 database calls. The Neon probe found `pg_stat_statements` available and uninstalled. Cloudflare denied the separate zone analytics query. [Database counters and Neon history](https://github.com/ethan-ngai/quorem/actions/runs/46763822660) · [Worker traffic](https://github.com/ethan-ngai/quorem/actions/runs/46764529241) · [Settings and grants](https://github.com/ethan-ngai/quorem/actions/runs/46765497879)
+
+| Area | Changes and audit disposition |
+| --- | --- |
+| Deadlines, outboxes and retention | Batch receipt inspection and acknowledgement for Node and Workers. Locked receipts request another pass. Schedule the next Worker alarm before acknowledgement. Read repair records and active matches separately, reuse retention checkouts across individually committed statements, and combine blob deletion and acknowledgement after obtaining blob locks. |
+| Judging and admission | Probe undelivered intents and unfinished jobs separately. Index the intent-to-job FK, guest attempt usage by submission, and the sparse match winner reference. Preserve scope capacity, lock order, teardown and attempt fencing. Runner hash FKs already have covering indexes. |
+| Catalog, authoring, recommendations and dashboard | Use typed publication IDs and arrays. Check direct company membership through existing keys, share the detail projection, and gate topic visibility in the same detail query. Match selection filters sealed candidates in PostgreSQL and rechecks only the pinned choice. Recommendations and the dashboard still assemble owner-scoped histories for their ranking and streak semantics. |
+| Auth, identity and mail | Share the fixed-window upsert. The row lock and unique bucket key serialize rate-limit writers. Keep live cookie, guest scope and expiry checks. |
+| Workspaces, matches, parties, Factions and interviews | Preserve current owner/member/epoch checks, transaction boundaries and durable notices. Account/user histories, active-work exclusion and document delta queries already have appropriate leading keys. |
+| Admin, imports, backfills and migrations | Admin queries are bounded on the response side. Catalog evidence remains an operator import. Maintain separate checked migration ledgers. Schema parity checks now cover RLS and mirror company observation constraint names. |
+| Connections and settings | Keep the bounded Node checkout and Worker Hyperdrive paths. The snapshot supplies no case for higher connection limits, memory, altered autovacuum, or disabled scale-to-zero. |
+
+On disposable PostgreSQL 18, a synthetic ledger with 100,000 jobs and intents, 12 unfinished jobs and four undelivered intents went from 1,671 shared buffers and 18.36 ms to 52 shared buffers and 0.05 ms for the execution deadline portion of the recovery query. A single child lookup by job ID fell from 935 shared buffers to four. These are single-run local plans. The receipt sweep now uses one inspection and up to one acknowledgement transaction per shard, replacing a list transaction and up to two transactions per receipt. The regular retention statements reuse seven checkouts where they previously used 27.
+
+Production had one runtime login, no runtime-owned tables, write grants on 114 tables, and no RLS-enabled tables. The release now reconciles prior grants, permits catalog and solved-progress reads, and limits generated outbox writes to delivery metadata and retention. The retired cursor and JWKS tables remain operator-readable. The attempt inventory and stage genesis use default-deny RLS for nonowners, and the runtime cannot execute elevated trigger functions directly. User-owned rows still use the authorization rules in the product and auth repositories. Per-user RLS requires a verified principal contract across every connection entry point, including guest scopes and service work. [Production grants](https://github.com/ethan-ngai/quorem/actions/runs/46765497879) · [PostgreSQL row security](https://www.postgresql.org/docs/18/ddl-rowsecurity.html)
+
+After promotion, compare matched active windows using Worker database calls and PostgreSQL counter deltas. Installing `pg_stat_statements` separately on Neon would enable statement attribution. [Neon extension documentation](https://neon.com/docs/extensions/pg_stat_statements)
+
+Work ledger [#733](https://github.com/ethan-ngai/quorem/issues/733).
+
+## October 2026 audit
+
 Work ledger: [#194](https://github.com/ethan-ngai/quorem/issues/194).
 
-## Changes
+### Changes
 
 - Bind UUID lookup parameters as UUIDs; do not cast indexed interview, submission or workspace IDs to text. Invalid/noncanonical-length IDs still return `not_found`; standard uppercase UUIDs resolve normally. `uuidLookup` provides the shared conversion for callers, including queue fencing.
 - Add `entitlement_grants_unrevoked(user_id, feature) WHERE revoked_at IS NULL`: socket commands need current grants, not revoked history.
@@ -11,7 +35,7 @@ Work ledger: [#194](https://github.com/ethan-ngai/quorem/issues/194).
 
 These indexes are included in the product schema baseline. Index creation in transactional migrations can lock populated tables; measure migration duration against hosted data before claiming interruption-free rollout.
 
-## Local evidence
+### Local evidence
 
 Measured 2026-10-25 with PostgreSQL in the local `quorem-postgres-1` Docker container, using separate disposable database `quorem_indexes_194`. `TestHotQueryPlans` builds 5,000 synthetic users and rooms, 300,000 grant rows (59 revoked and one unrevoked per synthetic user), 110,000 submissions/jobs/interview executions, 100,000 versioned document updates, and 5,000 presence rows. The target room has 10,000 execution records across questions; only its last eight belong to its current question. Jobs have 109,900 completed and 100 pending rows. Only 64 outbox rows remain unpublished.
 
@@ -29,7 +53,7 @@ Single-run execution times and total shared buffer hits plus reads from the top 
 
 These are local plan observations, not median benchmarks, production latency estimates, or capacity claims. Later probes benefit from pages warmed by earlier probes. Recently updated outbox index entries have not been vacuumed, affecting buffer counts. Buffer reductions, index conditions and removed sorts support the changes independently of millisecond ratios; repeat on the hosted data distribution for production evidence.
 
-## Existing indexes retained
+### Existing indexes retained
 
 Observed after plans, without adding duplicate indexes:
 
@@ -49,7 +73,7 @@ The separate Better Auth schema has session token uniqueness, `auth_session_user
 
 The claim probe isolates job eligibility/order/locking; it is not the complete claim transaction with authorization/fixture joins or global admission serialization. Indexes do not remove required transactional serialization. Queue mutation/fencing and wakeup changes are owned by the separate worker change.
 
-## Reproduce
+### Reproduce
 
 Use a separate disposable database: integration tests truncate fixtures. Never use the active development database.
 

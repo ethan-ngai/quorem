@@ -37,9 +37,12 @@ const candidates = (shard: number, shards: number) => {
   )
     throw new RangeError("Invalid shard");
   return sql`WITH pending AS (
-    SELECT m.id::text AS id,p.generation::text AS generation,CASE WHEN p.match_id IS NOT NULL THEN clock_timestamp() ELSE ${due} END AS due
-    FROM matches m LEFT JOIN match_reconciliation_pending p ON p.match_id=m.id
-    WHERE ${shardOf(sql`m.id`, shards)}=${shard} AND (p.match_id IS NOT NULL OR m.state NOT IN ('completed','cancelled'))
+    SELECT m.id::text AS id,NULL::text AS generation,${due} AS due FROM matches m
+    WHERE m.state NOT IN ('completed','cancelled') AND ${shardOf(sql`m.id`, shards)}=${shard}
+      AND NOT EXISTS (SELECT FROM match_reconciliation_pending p WHERE p.match_id=m.id)
+    UNION ALL
+    SELECT p.match_id::text,p.generation::text,statement_timestamp()
+    FROM match_reconciliation_pending p WHERE ${shardOf(sql`p.match_id`, shards)}=${shard}
     UNION ALL
     SELECT 'party:'||p.id::text,NULL::text,LEAST(p.countdown_ends_at,
       (SELECT min(l.expires_at) FROM realtime_presence_leases l WHERE l.topic='/parties/'||p.id::text),

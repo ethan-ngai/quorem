@@ -88,12 +88,9 @@ describe("deadline scheduling with PostgreSQL", () => {
           consumePrearm(tx, a, shard, "execution"),
         ),
       );
-      await deadline.acknowledge(a);
-      expect(await execution.settle(a)).toBe("committed");
-      expect(await deadline.settle(a)).toBe("abandoned");
-      expect(await execution.list(shard)).toContain(a);
-      expect(await execution.list(shard)).not.toContain(b);
-      expect(await deadline.list(shard)).toContain(b);
+      await deadline.acknowledge([a]);
+      expect(await execution.inspect(shard)).toEqual({ committed: [a], retry: false });
+      expect(await deadline.inspect(shard)).toEqual({ committed: [], retry: true });
       await expect(
         run((scope) =>
           scope.transaction({ statementTimeoutMs: 3000, lockTimeoutMs: 1000 }, (tx) =>
@@ -114,19 +111,20 @@ describe("deadline scheduling with PostgreSQL", () => {
       "UPDATE deadline_prearms SET committed_at=clock_timestamp(),expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
       [id],
     );
-    await expect(receipts.settle(id)).rejects.toThrow();
+    expect(await receipts.inspect(0)).toEqual({ committed: [], retry: true });
     await client.query("COMMIT");
     client.release();
-    expect(await receipts.settle(id)).toBe("committed");
-    await receipts.acknowledge(id);
-    expect(await receipts.settle(id)).toBe("abandoned");
+    expect(await receipts.inspect(0)).toEqual({ committed: [id], retry: false });
+    await receipts.acknowledge([id]);
+    expect(await receipts.inspect(0)).toEqual({ committed: [], retry: false });
     const stale = crypto.randomUUID();
     await receipts.create(stale, 0);
     await pool.query(
       "UPDATE deadline_prearms SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
       [stale],
     );
-    expect(await receipts.settle(stale)).toBe("abandoned");
+    expect(await receipts.inspect(0)).toEqual({ committed: [], retry: false });
+    expect((await pool.query("SELECT 1 FROM deadline_prearms WHERE id=$1", [stale])).rowCount).toBe(0);
     await expect(
       run((scope) =>
         scope.transaction({ statementTimeoutMs: 3000, lockTimeoutMs: 1000 }, (tx) =>
@@ -160,7 +158,7 @@ describe("deadline scheduling with PostgreSQL", () => {
       },
     );
     expect(calls).toEqual(["prearm", "activate", "wake"]);
-    expect(await receipts.settle(op)).toBe("committed");
+    expect(await receipts.inspect(0)).toEqual({ committed: [op], retry: false });
     await expect(
       run((scope) =>
         scope.transaction({ statementTimeoutMs: 3000, lockTimeoutMs: 1000 }, (tx) =>
@@ -168,7 +166,7 @@ describe("deadline scheduling with PostgreSQL", () => {
         ),
       ),
     ).rejects.toThrow();
-    await receipts.acknowledge(op);
+    await receipts.acknowledge([op]);
   });
   it("scrubs expired guest sidecars and normalized results without touching live or recent account work", async () => {
     await seedCatalog(pool, true);
@@ -694,9 +692,8 @@ describe("independent repair", () => {
       shards: 1,
       receipts: {
         create: async () => {},
-        settle: async () => "pending",
+        inspect: async () => ({ committed: [], retry: false }),
         acknowledge: async () => {},
-        list: async () => [],
       },
       store: {
         candidates: async () => [],

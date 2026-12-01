@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { auth } from "@quorem/database/schema";
 import type { ConnectionScope } from "@quorem/database/core";
 import type { AuthRepository } from "../auth-repository.ts";
+import { authRateBucket, takeAuthRate } from "./postgres-rate-limit.ts";
 
 type RunScope = <T>(callback: (scope: ConnectionScope) => Promise<T>) => Promise<T>;
 const {
@@ -25,22 +25,12 @@ export function drizzleAuthRepository(run: RunScope): AuthRepository {
         policy.seconds < 1
       )
         throw new Error("Invalid rate limit policy");
-      const bucket = createHash("sha256")
-        .update(JSON.stringify([scope, subject]))
-        .digest("hex");
+      const bucket = authRateBucket(scope, subject);
       return run((connection) =>
         connection.transaction(options, async (tx) => {
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${bucket},63))`);
           await tx.execute(sql`SELECT bucket FROM ${rate} WHERE bucket=${bucket} FOR UPDATE`);
-          const result = await tx.execute(
-            sql`INSERT INTO ${rate} AS r(bucket,used,expires_at) VALUES(${bucket},1,clock_timestamp()+${policy.seconds}*interval '1 second') ON CONFLICT(bucket) DO UPDATE SET used=CASE WHEN r.expires_at<=clock_timestamp() THEN 1 ELSE r.used+1 END, expires_at=CASE WHEN r.expires_at<=clock_timestamp() THEN clock_timestamp()+${policy.seconds}*interval '1 second' ELSE r.expires_at END WHERE r.expires_at<=clock_timestamp() OR r.used<${policy.limit} RETURNING GREATEST(1,CEIL(EXTRACT(EPOCH FROM expires_at-clock_timestamp())))::integer AS retry`,
-          );
-          if (result.rows.length)
-            return { allowed: true, retryAfter: Number(result.rows[0].retry) };
-          const blocked = await tx.execute(
-            sql`SELECT GREATEST(1,CEIL(EXTRACT(EPOCH FROM expires_at-clock_timestamp())))::integer AS retry FROM ${rate} WHERE bucket=${bucket}`,
-          );
-          return { allowed: false, retryAfter: Number(blocked.rows[0]?.retry ?? policy.seconds) };
+          const { allowed, retryAfter } = await takeAuthRate(tx, bucket, policy);
+          return { allowed, retryAfter };
         }),
       );
     },

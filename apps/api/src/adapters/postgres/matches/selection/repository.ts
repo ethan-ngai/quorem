@@ -17,6 +17,7 @@ import { ApplicationError } from "../../../../application/error.ts";
 import type { Settings } from "../../../../modules/matches/lifecycle/model.ts";
 import type { CandidateCriteria } from "../../../../modules/problems/model.ts";
 import { readCandidates } from "../../problems/queries/repository.ts";
+import { canonicalUuid } from "../../uuid.ts";
 const noMatchingQuestions = () =>
   new ApplicationError("no_matching_questions", "No questions match the selected filters", 409);
 export async function validateSelectedMatchProblem(tx: Transaction, owner: string, s: Settings) {
@@ -24,7 +25,7 @@ export async function validateSelectedMatchProblem(tx: Transaction, owner: strin
   if (
     !(
       await tx.execute(
-        sql`SELECT 1 FROM question_publications v JOIN problems p ON p.id=v.problem_id WHERE v.id::text=${s.selectedProblemVersionId} AND p.current_publication_id=v.id AND v.sealed AND (p.owner_id IS NULL OR p.owner_id=${owner})`,
+        sql`SELECT 1 FROM question_publications v JOIN problems p ON p.id=v.problem_id WHERE v.id=${canonicalUuid(s.selectedProblemVersionId)} AND p.current_publication_id=v.id AND v.sealed AND (p.owner_id IS NULL OR p.owner_id=${owner})`,
       )
     ).rows.length
   )
@@ -57,15 +58,8 @@ export async function selectMatchCandidate(
     company: f.company ?? "",
     companyMatch: f.companyMatch,
   };
-  const available = await readCandidates(tx, { userId: owner }, criteria);
-  const permitted = (
-    await tx.execute<{ id: string }>(
-      sql`SELECT id::text AS id FROM question_publications WHERE sealed
-        AND id::text IN (SELECT jsonb_array_elements_text(${JSON.stringify(available.map((x) => x.id))}::jsonb))`,
-    )
-  ).rows;
-  const allowed = new Set(permitted.map((x) => x.id));
-  const candidates = available.filter((x) => allowed.has(x.id));
+  const actor = { userId: owner };
+  const candidates = await readCandidates(tx, actor, criteria, { sealed: true });
   if (!candidates.length) throw noMatchingQuestions();
   const context =
     !settings.selectedProblemVersionId && settings.questionSelection === "recommended"
@@ -110,8 +104,8 @@ export async function selectMatchCandidate(
     sql`SELECT v.id FROM question_publications v JOIN problems p ON p.id=v.problem_id WHERE v.id=${chosen.id}::uuid AND v.sealed AND p.current_publication_id=v.id AND (p.owner_id IS NULL OR p.owner_id=${owner}) FOR SHARE OF p,v`,
   );
   if (!pinned.rows.length) throw noMatchingQuestions();
-  const latest = await readCandidates(tx, { userId: owner }, criteria);
-  if (!latest.some((item) => item.id === chosen.id)) throw noMatchingQuestions();
+  const latest = await readCandidates(tx, actor, criteria, { candidate: chosen.id });
+  if (!latest.length) throw noMatchingQuestions();
   if (matchId && metrics)
     await tx.execute(sql`
     INSERT INTO recommendation_match_selections(match_id,model_id,mean_success,success_spread,familiarity_gap)

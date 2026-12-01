@@ -3,8 +3,9 @@ import { sql, type SQL } from "drizzle-orm";
 import type { ConnectionScope, Transaction } from "@quorem/database/core";
 import { purgeGuestMatchData } from "./guest-retention.ts";
 import { guestLobbyClosed } from "../../matches/review/lifetime.ts";
+import { noticeOutboxTables } from "../dispatch.ts";
 type Run = <T>(fn: (scope: ConnectionScope) => Promise<T>) => Promise<T>;
-const outboxes = ["interview_outbox", "match_outbox", "party_outbox", "team_outbox", "submission_outbox"] as const;
+const retentionTransaction = { statementTimeoutMs: 5000, lockTimeoutMs: 1000 };
 // A late settlement can outlive ordinary admission-based retention.
 const reviewHold = sql`EXISTS (
   SELECT 1 FROM matches m WHERE m.id=s.match_id AND s.kind='submit' AND s.match_sequence IS NOT NULL
@@ -19,7 +20,7 @@ const reviewHold = sql`EXISTS (
 export async function retainBatch(run: Run, limit = 128): Promise<number> {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256)
     throw new RangeError("Invalid retention batch");
-  const statements: SQL[] = outboxes.map((name) => {
+  const statements: SQL[] = noticeOutboxTables.map((name) => {
     const table = sql.raw(name);
     return sql`DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table} WHERE published_at IS NOT NULL AND occurred_at < statement_timestamp()-interval '7 days' ORDER BY occurred_at,sequence FOR UPDATE SKIP LOCKED LIMIT ${limit})`;
   });
@@ -98,16 +99,22 @@ export async function retainBatch(run: Run, limit = 128): Promise<number> {
     sql`DELETE FROM workspaces WHERE id IN (${expiredReview})`,
   );
   let changed = 0;
-  for (const statement of statements)
-    changed += await run((scope) =>
-      scope.transaction(
-        { statementTimeoutMs: 5000, lockTimeoutMs: 1000 },
-        async (tx) => (await tx.execute(statement)).rowCount ?? 0,
-      ),
-    );
+  // Reuse the checkout while releasing locks after each statement.
+  const checkoutBatchSize = 4;
+  for (let i = 0; i < statements.length; i += checkoutBatchSize) {
+    changed += await run(async (scope) => {
+      let count = 0;
+      for (const statement of statements.slice(i, i + checkoutBatchSize))
+        count += await scope.transaction(
+          retentionTransaction,
+          async (tx) => (await tx.execute(statement)).rowCount ?? 0,
+        );
+      return count;
+    });
+  }
   changed += await purgeGuestMatchData(run, limit);
   const collected = await run((scope) =>
-    scope.transaction({ statementTimeoutMs: 5000, lockTimeoutMs: 1000 }, (tx) =>
+    scope.transaction(retentionTransaction, (tx) =>
       collectInputBlobs(tx, Math.min(limit, 128)),
     ),
   );
@@ -126,20 +133,22 @@ export async function collectInputBlobs(tx: Transaction, limit = 128): Promise<n
     WHERE NOT EXISTS (SELECT FROM runner_input_blobs b WHERE b.hash=q.hash)
       OR EXISTS (SELECT FROM runner_input_blobs b WHERE b.hash=q.hash FOR UPDATE SKIP LOCKED)`);
   if (!rows.length) return 0;
-  const hashes = sql`ARRAY[${sql.join(
-    rows.map(({ hash }) => sql`${hash}::bytea`),
-    sql`, `,
-  )}]`;
+  const hashes = sql`${sql.param(rows.map(({ hash }) => hash))}::bytea[]`;
   // Take a fresh snapshot after locking blobs; FK key-share locks fence new references.
-  const deleted = await tx.execute(sql`
-    DELETE FROM runner_input_blobs b WHERE b.hash=ANY(${hashes})
+  const deleted = await tx.execute<{ count: number }>(sql`
+    WITH candidates AS MATERIALIZED (SELECT unnest(${hashes}) AS hash),
+    deleted AS (DELETE FROM runner_input_blobs b USING candidates q WHERE b.hash=q.hash
       AND NOT EXISTS (SELECT FROM runner_publication_inputs x WHERE x.metadata_hash=b.hash)
       AND NOT EXISTS (SELECT FROM runner_snapshot_inputs x WHERE x.metadata_hash=b.hash)
       AND NOT EXISTS (SELECT FROM runner_job_inputs x WHERE x.metadata_hash=b.hash)
       AND NOT EXISTS (SELECT FROM runner_job_inputs x WHERE x.source_hash=b.hash)
       AND NOT EXISTS (SELECT FROM runner_publication_input_cases x WHERE x.blob_hash=b.hash)
       AND NOT EXISTS (SELECT FROM runner_snapshot_input_cases x WHERE x.blob_hash=b.hash)
-      AND NOT EXISTS (SELECT FROM runner_job_input_cases x WHERE x.blob_hash=b.hash)`);
-  await tx.execute(sql`DELETE FROM runner_blob_rechecks WHERE hash=ANY(${hashes})`);
-  return deleted.rowCount ?? 0;
+      AND NOT EXISTS (SELECT FROM runner_job_input_cases x WHERE x.blob_hash=b.hash)
+      RETURNING b.hash
+    ), acknowledged AS (
+      DELETE FROM runner_blob_rechecks r USING candidates q WHERE r.hash=q.hash
+    )
+    SELECT count(*)::int AS count FROM deleted`);
+  return deleted.rows[0].count;
 }

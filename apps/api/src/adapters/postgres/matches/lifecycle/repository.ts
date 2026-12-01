@@ -255,7 +255,7 @@ export function matchLifecycle(
   run: Run,
   deps: {
     inviteKey: Uint8Array;
-    receipts: Receipts;
+    receipts: Pick<Receipts, "create">;
     coordinator: Coordinator;
     shards: number;
     guestCreation: boolean;

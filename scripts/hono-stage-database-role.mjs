@@ -7,6 +7,24 @@ const { Client, escapeIdentifier, escapeLiteral } = createRequire(
 )("pg");
 const validPassword = (value) =>
   typeof value === "string" && value.length >= 32 && /^[\x21-\x7e]+$/.test(value);
+const operatorTables = [
+  "public.schema_migrations",
+  "quorem_auth.schema_migrations",
+  "public.execution_attempt_inventory",
+  "public.stage_genesis",
+  "public.runner_input_gc_state",
+  "quorem_auth.jwks",
+];
+const readOnlyTables = [
+  "public.foundational_topics",
+  "public.company_tiers",
+  "public.company_question_snapshots",
+  "public.company_question_observations",
+  "public.match_question_solves",
+];
+const generatedOutboxes = ["public.party_outbox", "public.team_outbox"];
+const generatedSequences = generatedOutboxes.map((table) => `${table}_sequence_seq`);
+const outboxDeliveryColumns = ["published_at", "dispatch_token", "dispatch_until"];
 
 /** A release may never reuse a previously fenced generation's login. */
 export function deriveStageRole(release, rawGeneration = "1") {
@@ -91,10 +109,28 @@ export async function configureRestrictedRole(
   const objects =
     await operator.query(`SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind
       FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname IN ('public','quorem_auth') AND c.relkind IN ('r','p','v','m','S')
-        AND c.relname NOT IN ('schema_migrations','execution_attempt_inventory','stage_genesis')`);
+      WHERE n.nspname IN ('public','quorem_auth') AND c.relkind IN ('r','p','v','m','S')`);
   for (const item of objects.rows) {
     const target = `${escapeIdentifier(item.schema)}.${escapeIdentifier(item.name)}`;
+    const key = `${item.schema}.${item.name}`;
+    if (generatedSequences.includes(key)) {
+      if (existing) await operator.query(`REVOKE ALL ON SEQUENCE ${target} FROM ${name}`);
+      continue;
+    }
+    if (
+      operatorTables.includes(key) ||
+      readOnlyTables.includes(key) ||
+      generatedOutboxes.includes(key)
+    ) {
+      if (existing) await operator.query(`REVOKE ALL ON TABLE ${target} FROM ${name}`);
+      if (readOnlyTables.includes(key))
+        await operator.query(`GRANT SELECT ON TABLE ${target} TO ${name}`);
+      if (generatedOutboxes.includes(key))
+        await operator.query(
+          `GRANT SELECT, DELETE, UPDATE (${outboxDeliveryColumns.join(", ")}) ON TABLE ${target} TO ${name}`,
+        );
+      continue;
+    }
     const privilege =
       item.kind === "S"
         ? "USAGE, SELECT"
@@ -111,18 +147,47 @@ export async function configureRestrictedRole(
       NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid) AS memberships,
       NOT has_schema_privilege(r.oid,'public','CREATE') AND NOT has_schema_privilege(r.oid,'quorem_auth','CREATE') AND NOT has_database_privilege(r.oid,current_database(),'CREATE') AS schema_safe,
       NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname IN ('public','quorem_auth') AND pg_has_role(r.oid,n.nspowner,'USAGE')) AND NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('public','quorem_auth') AND pg_has_role(r.oid,p.proowner,'USAGE')) AS no_schema_function_ownership,
-      NOT has_table_privilege(r.oid,'public.schema_migrations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER') AND NOT has_table_privilege(r.oid,'quorem_auth.schema_migrations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER') AS ledgers_safe,
-      NOT has_any_column_privilege(r.oid,'public.execution_attempt_inventory','SELECT,INSERT,UPDATE,REFERENCES') AND NOT has_table_privilege(r.oid,'public.execution_attempt_inventory','DELETE,TRUNCATE,TRIGGER') AS inventory_safe,
-      NOT has_any_column_privilege(r.oid,'public.stage_genesis','SELECT,INSERT,UPDATE,REFERENCES') AND NOT has_table_privilege(r.oid,'public.stage_genesis','DELETE,TRUNCATE,TRIGGER') AS genesis_safe,
       NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('public','quorem_auth') AND pg_has_role(r.oid,c.relowner,'USAGE')) AS no_ownership,
       EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='execution_jobs' AND t.tgname='execution_attempt_inventory_record' AND t.tgenabled='O' AND p.oid='public.record_execution_attempt()'::regprocedure AND p.prosecdef AND p.proowner=c.relowner AND NOT pg_has_role(r.oid,p.proowner,'USAGE')) AS trigger_safe,
       EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='execution_attempt_inventory' AND t.tgname='execution_attempt_inventory_immutable' AND t.tgenabled='O' AND p.oid='public.guard_execution_attempt_inventory()'::regprocedure AND NOT pg_has_role(r.oid,c.relowner,'USAGE')) AS inventory_guard_safe,
-      ($2::boolean = false OR NOT EXISTS (SELECT 1 FROM pg_roles x WHERE x.rolcanlogin AND NOT x.rolsuper AND x.rolname NOT IN (current_user,$1) AND has_database_privilege(x.oid,current_database(),'CONNECT'))) AS connections_safe
+      ($2::boolean = false OR NOT EXISTS (SELECT 1 FROM pg_roles x WHERE x.rolcanlogin AND NOT x.rolsuper AND x.rolname NOT IN (current_user,$1) AND has_database_privilege(x.oid,current_database(),'CONNECT'))) AS connections_safe,
+      NOT EXISTS (SELECT FROM unnest($3::text[]) AS t(name) WHERE
+        has_any_column_privilege(r.oid,t.name,'SELECT,INSERT,UPDATE,REFERENCES')
+        OR has_table_privilege(r.oid,t.name,'DELETE,TRUNCATE,TRIGGER')) AS operator_tables_safe,
+      NOT EXISTS (SELECT FROM unnest($4::text[]) AS t(name) WHERE
+        NOT has_table_privilege(r.oid,t.name,'SELECT')
+        OR has_any_column_privilege(r.oid,t.name,'INSERT,UPDATE,REFERENCES')
+        OR has_table_privilege(r.oid,t.name,'DELETE,TRUNCATE,TRIGGER')) AS read_only_tables_safe,
+      NOT EXISTS (SELECT FROM unnest($5::text[]) AS t(name) WHERE
+        NOT has_table_privilege(r.oid,t.name,'SELECT') OR NOT has_table_privilege(r.oid,t.name,'DELETE')
+          OR has_table_privilege(r.oid,t.name,'TRUNCATE,TRIGGER')
+          OR EXISTS (SELECT FROM pg_attribute a WHERE a.attrelid=to_regclass(t.name)
+            AND a.attnum>0 AND NOT a.attisdropped AND (
+              has_column_privilege(r.oid,t.name,a.attname,'INSERT,REFERENCES')
+              OR has_column_privilege(r.oid,t.name,a.attname,'UPDATE') <> (a.attname=ANY($6::text[]))
+            )
+        )) AS generated_outboxes_safe,
+      (SELECT count(*)=2 FROM pg_class c WHERE c.oid IN ('public.execution_attempt_inventory'::regclass,
+        'public.stage_genesis'::regclass) AND c.relrowsecurity AND NOT c.relforcerowsecurity
+        AND NOT EXISTS (SELECT FROM pg_policy p WHERE p.polrelid=c.oid)) AS operator_rls_safe,
+      NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='public' AND p.prosecdef AND p.prorettype='trigger'::regtype
+        AND has_function_privilege(r.oid,p.oid,'EXECUTE')) AS definer_triggers_safe,
+      NOT EXISTS (SELECT FROM unnest($7::text[]) AS s(name)
+        WHERE has_sequence_privilege(r.oid,s.name,'SELECT,USAGE,UPDATE')) AS generated_sequences_safe
       FROM pg_roles r WHERE r.rolname=$1`,
-    [role, isolateConnections],
+    [
+      role,
+      isolateConnections,
+      operatorTables,
+      readOnlyTables,
+      generatedOutboxes,
+      outboxDeliveryColumns,
+      generatedSequences,
+    ],
   );
   const flags = check.rows[0] ?? {};
-  if (Object.values(flags).some((value) => value !== true) || Object.keys(flags).length !== 11)
+  if (boundaryNames.some((flag) => flags[flag] !== true))
     throw Object.assign(new Error("Stage runtime privilege boundary failed"), {
       boundaryFlags: flags,
     });
@@ -136,13 +201,16 @@ const boundaryNames = [
   "memberships",
   "schema_safe",
   "no_schema_function_ownership",
-  "ledgers_safe",
-  "inventory_safe",
-  "genesis_safe",
   "no_ownership",
   "trigger_safe",
   "inventory_guard_safe",
   "connections_safe",
+  "operator_tables_safe",
+  "read_only_tables_safe",
+  "generated_outboxes_safe",
+  "operator_rls_safe",
+  "definer_triggers_safe",
+  "generated_sequences_safe",
 ];
 const safeFlags = (value) =>
   Object.fromEntries(

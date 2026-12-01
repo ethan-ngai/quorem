@@ -10,7 +10,7 @@ export interface AdmissionFence {
 }
 /** The transaction consumes this receipt and atomically writes the job and execution intent. */
 export async function admitWithRecovery<T>(options: {
-  receipts: Receipts;
+  receipts: Pick<Receipts, "create">;
   coordinator: Coordinator;
   publisher: ExecutionWakePublisher;
   shard: number;

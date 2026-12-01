@@ -17,6 +17,9 @@ const tables = {
   submission: "submission_outbox",
   execution: "execution_dispatch_intents",
 } as const;
+export const noticeOutboxTables = Object.values(tables).filter(
+  (table) => table !== tables.execution,
+);
 const aggregate = {
   interview: "session_id",
   match: "match_id",
@@ -58,7 +61,7 @@ export function postgresDispatch(run: Scope): DispatchStore {
       const execution = stream === "execution";
       const pending = sql.raw(execution ? "delivered_at" : "published_at");
       const order = sql.raw(execution ? "available_at, id" : "sequence");
-      const available = execution ? sql`AND available_at <= clock_timestamp()` : sql``;
+      const available = execution ? sql`AND available_at <= statement_timestamp()` : sql``;
       const fields = execution
         ? sql`q.job_id::text AS "jobId"`
         : sql`${stream === "team" ? sql`q.match_id::text || ':' || q.team::text` : sql`q.${sql.raw(aggregate[stream])}::text`} AS "aggregateId",
@@ -128,12 +131,12 @@ export function recoveryWorkDue(
         (stream) =>
           sql`(SELECT min(COALESCE(dispatch_until, statement_timestamp())) FROM ${sql.raw(tables[stream])} WHERE published_at IS NULL)`,
       );
-      const execution = sql`(SELECT min(
-        CASE WHEN i.delivered_at IS NULL THEN GREATEST(i.available_at, i.dispatch_until)
-        ELSE GREATEST(i.delivered_at + interval '1 minute', j.lease_until) END
-      ) FROM execution_dispatch_intents i JOIN execution_jobs j ON j.id=i.job_id
-        WHERE i.delivered_at IS NULL OR NOT j.finished)`;
-      const due = sql.join([...notices, execution], sql`, `);
+      const undelivered = sql`(SELECT min(GREATEST(i.available_at, i.dispatch_until))
+        FROM execution_dispatch_intents i WHERE i.delivered_at IS NULL)`;
+      const unfinished = sql`(SELECT min(GREATEST(i.delivered_at + interval '1 minute', j.lease_until))
+        FROM execution_jobs j JOIN execution_dispatch_intents i ON i.job_id=j.id
+        WHERE NOT j.finished AND i.delivered_at IS NOT NULL)`;
+      const due = sql.join([...notices, undelivered, unfinished], sql`, `);
       const result = await tx.execute<{ at: string | null }>(
         sql`SELECT CEIL(EXTRACT(EPOCH FROM LEAST(${due})) * 1000)::bigint AS at`,
       );
@@ -151,7 +154,7 @@ export async function recoverExecutionIntents(run: Scope, limit = 64): Promise<n
     scope.transaction(txn, async (tx) => {
       const result = await tx.execute(sql`WITH repair AS (
       SELECT i.id FROM execution_dispatch_intents i JOIN execution_jobs j ON j.id=i.job_id
-      WHERE i.delivered_at < clock_timestamp() - interval '1 minute'
+      WHERE i.delivered_at < statement_timestamp() - interval '1 minute'
         AND NOT j.finished AND (j.lease_until IS NULL OR j.lease_until < clock_timestamp())
       ORDER BY i.delivered_at, i.id FOR UPDATE OF i SKIP LOCKED LIMIT ${limit}
     ) UPDATE execution_dispatch_intents i SET delivered_at=NULL, available_at=clock_timestamp(), dispatch_token=NULL, dispatch_until=NULL

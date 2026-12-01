@@ -58,7 +58,7 @@ export function factionRepository(
   run: Run,
   executor: TeamActionExecutor,
   wake: () => Promise<void> = async () => {},
-  deadline?: { coordinator: Coordinator; receipts: Receipts; shards: number },
+  deadline?: { coordinator: Coordinator; receipts: Pick<Receipts, "create">; shards: number },
 ): Factions {
   const transaction = <T>(fn: (tx: Transaction) => Promise<T>) =>
     run((scope) => scope.transaction({ statementTimeoutMs: 5000, lockTimeoutMs: 1000 }, fn));

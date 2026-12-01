@@ -1,4 +1,5 @@
 /** @file prepare.ts @description Canonical published interview question construction. @module interviews */
+import { canonicalUuid } from "../../uuid.ts";
 import { sql } from "drizzle-orm";
 import type { Transaction } from "@quorem/database/core";
 import { parseLosslessJson, stringifyLosslessJson, type JsonValue } from "@quorem/questions";
@@ -82,7 +83,7 @@ export async function preparePublishedInterviewQuestion(
   }
   const found = (
     await tx.execute<{ indexed: boolean; isSql: boolean }>(
-      sql`SELECT COALESCE(r.sealed,false) AS indexed,v.sql_config IS NOT NULL AND v.sql_config <> 'null'::jsonb AS "isSql" FROM question_publications v JOIN problems p ON p.id=v.problem_id LEFT JOIN runner_publication_inputs r ON r.publication_id=v.id WHERE v.id::text=${q.problemVersionId as string} AND v.sealed AND p.current_publication_id=v.id AND (p.owner_id IS NULL OR p.owner_id=${actor.userId}) FOR SHARE OF p,v`,
+      sql`SELECT COALESCE(r.sealed,false) AS indexed,v.sql_config IS NOT NULL AND v.sql_config <> 'null'::jsonb AS "isSql" FROM question_publications v JOIN problems p ON p.id=v.problem_id LEFT JOIN runner_publication_inputs r ON r.publication_id=v.id WHERE v.id=${canonicalUuid(q.problemVersionId as string)} AND v.sealed AND p.current_publication_id=v.id AND (p.owner_id IS NULL OR p.owner_id=${actor.userId}) FOR SHARE OF p,v`,
     )
   ).rows[0];
   if (!found) throw new ApplicationError("not_found", "Question unavailable", 404);

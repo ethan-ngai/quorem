@@ -19,9 +19,6 @@ function setup(overrides: Partial<AdmissionDependencies> = {}) {
     guestExecution: true,
     receipts: {
       create: async () => {},
-      settle: async () => "pending",
-      acknowledge: async () => {},
-      list: async () => [],
     },
     coordinator: { prearm: async () => {}, wake: async () => {} },
     publisher: { send: async () => {} },

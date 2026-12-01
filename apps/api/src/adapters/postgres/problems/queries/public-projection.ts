@@ -7,6 +7,7 @@ import {
   type JsonValue,
 } from "@quorem/questions";
 import type { ProblemActor } from "../../../../modules/problems/model.ts";
+import { canonicalUuid } from "../../uuid.ts";
 
 /** Requires `p` and `v` aliases; match access is limited to active participants. */
 export function visibleProblem(actor: ProblemActor | undefined, match: boolean): SQL {
@@ -14,9 +15,9 @@ export function visibleProblem(actor: ProblemActor | undefined, match: boolean):
   const scope = actor?.guestScope;
   const round =
     scope?.kind === "match"
-      ? sql`m.id::text=${scope.matchId}`
+      ? sql`m.id=${canonicalUuid(scope.matchId)}`
       : scope?.kind === "party"
-        ? sql`m.party_id::text=${scope.partyId}`
+        ? sql`m.party_id=${canonicalUuid(scope.partyId)}`
         : scope
           ? sql`false`
           : sql`true`;

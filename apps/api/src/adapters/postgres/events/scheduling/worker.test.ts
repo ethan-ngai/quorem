@@ -35,7 +35,7 @@ it("persists real DO alarms around PostgreSQL receipt activation", async () => {
   const stub = bindings.DEADLINES.get(bindings.DEADLINES.idFromName(`deadline-${shard}`));
   await (stub as unknown as { wake(n: number): Promise<void> }).wake(shard);
   expect(await runDurableObjectAlarm(stub)).toBe(true);
-  expect(await receipts.settle(id)).toBe("pending");
+  expect(await receipts.inspect(shard)).toEqual({ committed: [], retry: true });
   expect(
     await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm()),
   ).not.toBeNull();
@@ -45,7 +45,7 @@ it("persists real DO alarms around PostgreSQL receipt activation", async () => {
     ),
   );
   expect(await runDurableObjectAlarm(stub)).toBe(true);
-  expect(await receipts.settle(id)).toBe("abandoned");
+  expect(await receipts.inspect(shard)).toEqual({ committed: [], retry: false });
 });
 it("rearms a future database deadline before acknowledging its committed receipt", async () => {
   const bindings = env as unknown as {
@@ -84,7 +84,7 @@ it("rearms a future database deadline before acknowledging its committed receipt
   const stub = bindings.DEADLINES.get(bindings.DEADLINES.idFromName(`deadline-${shard}`));
   await (stub as unknown as { wake(n: number): Promise<void> }).wake(shard);
   expect(await runDurableObjectAlarm(stub)).toBe(true);
-  expect(await receipts.settle(id)).toBe("abandoned");
+  expect(await receipts.inspect(shard)).toEqual({ committed: [], retry: false });
   const next = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
   expect(next).not.toBeNull();
   expect(next!).toBeGreaterThan(Date.now() + 30_000);
@@ -132,7 +132,7 @@ it("repair rearms a failed alarm without acknowledging its receipt", async () =>
   const wake = () => (stub as unknown as { wake(n: number): Promise<void> }).wake(shard);
   await wake();
   await expect(runDurableObjectAlarm(stub)).rejects.toThrow("Fixture has no transition owner");
-  expect(await receipts.settle(id)).toBe("committed");
+  expect(await receipts.inspect(shard)).toEqual({ committed: [id], retry: false });
   await wake();
   expect(
     await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm()),
@@ -142,5 +142,5 @@ it("repair rearms a failed alarm without acknowledging its receipt", async () =>
       await tx.execute(sql`DELETE FROM matches WHERE id=${match}::uuid`);
     }),
   );
-  await receipts.acknowledge(id);
+  await receipts.acknowledge([id]);
 });

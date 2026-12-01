@@ -2,6 +2,7 @@
 import { sql } from 'drizzle-orm';
 import { classifyDatabaseError, type Transaction } from '@quorem/database/core';
 import { digest } from './mail-crypto.ts';
+import { authRateBucket, takeAuthRate } from './adapters/postgres-rate-limit.ts';
 
 type Run = <T>(callback: (tx: Transaction) => Promise<T>) => Promise<T>;
 type Purpose = 'registration' | 'account';
@@ -16,22 +17,17 @@ export class MailRateLimited extends Error {
 type Reservation = { bucket: string; expiresAt: string };
 type Previous = { token_hash: string | null; grant_hash: string | null; expires_at: string; last_sent_at: string };
 async function take(tx: Transaction, scope: string, subject: string, limit: number, seconds: number): Promise<Reservation> {
-  const bucket = await digest(JSON.stringify([scope, subject]));
-  const result = await tx.execute<{ retry: number; expires_at: string }>(sql`INSERT INTO quorem_auth.rate_limit(bucket,used,expires_at) VALUES(${bucket},1,clock_timestamp()+${seconds}*interval '1 second')
-    ON CONFLICT(bucket) DO UPDATE SET used=CASE WHEN quorem_auth.rate_limit.expires_at<=clock_timestamp() THEN 1 ELSE quorem_auth.rate_limit.used+1 END,
-    expires_at=CASE WHEN quorem_auth.rate_limit.expires_at<=clock_timestamp() THEN clock_timestamp()+${seconds}*interval '1 second' ELSE quorem_auth.rate_limit.expires_at END
-    WHERE quorem_auth.rate_limit.expires_at<=clock_timestamp() OR quorem_auth.rate_limit.used<${limit}
-    RETURNING GREATEST(1,CEIL(EXTRACT(EPOCH FROM expires_at-clock_timestamp())))::integer AS retry, expires_at::text AS expires_at`);
-  if (result.rows.length) return { bucket, expiresAt: result.rows[0].expires_at };
-  const blocked = await tx.execute<{ retry: number }>(sql`SELECT GREATEST(1,CEIL(EXTRACT(EPOCH FROM expires_at-clock_timestamp())))::integer AS retry FROM quorem_auth.rate_limit WHERE bucket=${bucket}`);
-  throw new MailRateLimited(blocked.rows[0]?.retry ?? seconds);
+  const bucket = authRateBucket(scope, subject);
+  const result = await takeAuthRate(tx, bucket, { limit, seconds });
+  if (!result.allowed) throw new MailRateLimited(result.retryAfter);
+  return { bucket, expiresAt: result.expiresAt };
 }
 
 export function createMailRepository(run: Run) {
   return {
     async rateLimit(scope: string, subject: string, limit: number, seconds: number): Promise<{ allowed: boolean; retryAfter: number }> {
-      try { await run((tx) => take(tx, scope, subject, limit, seconds)); return { allowed: true, retryAfter: seconds }; }
-      catch (error) { if (error instanceof MailRateLimited) return { allowed: false, retryAfter: error.retryAfter }; throw error; }
+      const { allowed, retryAfter } = await run((tx) => takeAuthRate(tx, authRateBucket(scope, subject), { limit, seconds }));
+      return { allowed, retryAfter: allowed ? seconds : retryAfter };
     },
     async create(draft: Draft): Promise<void> {
       const key = await digest(JSON.stringify([draft.email.toLowerCase(), draft.lane ?? '']));

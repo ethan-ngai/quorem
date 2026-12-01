@@ -1,5 +1,5 @@
 /** @file company-evidence.ts @description Current company snapshot and catalog membership. @module problems */
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import type { Transaction } from "@quorem/database/core";
 
 const latestSnapshot = sql`
@@ -15,6 +15,21 @@ export const catalogCompanyMembership = sql`(
   JOIN company_question_observations o ON o.snapshot_revision=snapshot.revision
   JOIN problems p ON p.leetcode_id=o.leetcode_id AND p.owner_id IS NULL
 )`;
+
+/** Probe the authored and snapshot keys directly for one problem and selected name. */
+export function hasCatalogCompany(name: SQL) {
+  return sql`EXISTS (
+    SELECT 1 FROM companies c WHERE c.name=${name} AND (
+      EXISTS (
+        SELECT 1 FROM problem_companies pc WHERE pc.problem_id=p.id AND pc.company_id=c.id
+      ) OR (p.owner_id IS NULL AND EXISTS (
+        SELECT 1 FROM company_question_observations o
+        WHERE o.snapshot_revision=(SELECT revision FROM (${latestSnapshot}) snapshot)
+          AND o.company_id=c.id AND o.leetcode_id=p.leetcode_id
+      ))
+    )
+  )`;
+}
 
 /** Read provenance once per page, including when its questions have only authored tags. */
 export async function readCompanySnapshot(tx: Transaction, company: string) {
