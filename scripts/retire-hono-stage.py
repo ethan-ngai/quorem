@@ -102,6 +102,7 @@ def inventory():
         "domains": [],
         "containers": [],
         "queues": [],
+        "consumers": [],
         "workers": [],
         "hyperdrive": [],
         "buckets": [],
@@ -122,6 +123,11 @@ def inventory():
     for row in cf_list("/queues", paged=True):
         if row["queue_name"] in (f"{STAGE}-execution", f"{STAGE}-dead-letter"):
             targets["queues"].append([row["queue_name"], row["queue_id"]])
+            consumers = cf_list(f"/queues/{row['queue_id']}/consumers")
+            for consumer in consumers:
+                if consumer.get("script_name") != STAGE:
+                    raise SystemExit("Staging queue has an unexpected consumer")
+                targets["consumers"].append([row["queue_id"], consumer["consumer_id"]])
     for row in cf_list("/hyperdrive/configs"):
         if row["name"] == f"{STAGE}-database":
             targets["hyperdrive"].append([row["name"], row["id"]])
@@ -161,6 +167,9 @@ def remove_cloudflare(targets):
         cf(f"/workers/scripts/{STAGE}/schedules", "PUT", [])
         print("Removed staging cron", flush=True)
     # Remove trigger and ingress dependencies before asking Cloudflare to delete Workers.
+    for queue, consumer in targets["consumers"]:
+        cf(f"/queues/{queue}/consumers/{consumer}", "DELETE")
+        print("Detached staging queue consumer", flush=True)
     for kind in ("domains", "queues", "containers", "workers", "hyperdrive", "buckets"):
         for item in targets[kind]:
             if kind == "workers":
@@ -185,8 +194,8 @@ approved = os.environ.get("RETIRE_HONO_STAGE_PLAN", "")
 if approved:
     if approved != digest:
         raise SystemExit("Inventory changed. Review a fresh plan.")
-    remove_cloudflare(targets)
     remove_branches(targets["branches"])
+    remove_cloudflare(targets)
     for attempt in range(12):
         remaining = inventory()
         if not any(remaining.values()):
