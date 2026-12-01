@@ -49,7 +49,9 @@ WHERE (n.nspname,c.relname) IN (
 GROUP BY 1,2,3 ORDER BY 1,2;
 
 SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'pg_stat_statements') AS has_statements,
-       EXISTS (SELECT FROM pg_available_extensions WHERE name = 'pg_stat_statements') AS statements_available
+       EXISTS (SELECT FROM pg_available_extensions WHERE name = 'pg_stat_statements') AS statements_available,
+       COALESCE((SELECT nspname FROM pg_extension JOIN pg_namespace ON pg_namespace.oid = extnamespace
+                 WHERE extname = 'pg_stat_statements'), '') AS statements_schema
 \gset
 \echo pg_stat_statements installed=:has_statements available=:statements_available
 \if :has_statements
@@ -67,7 +69,7 @@ SELECT queryid, calls, round(total_exec_time::numeric) AS total_ms,
          WHEN query ILIKE '%set_config%' THEN 'transaction settings'
          ELSE 'other'
        END AS family
-FROM pg_stat_statements
+FROM :"statements_schema".pg_stat_statements
 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND toplevel
 ORDER BY total_exec_time DESC LIMIT 30;
 \endif
