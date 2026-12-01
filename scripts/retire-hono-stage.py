@@ -176,7 +176,7 @@ def remove_cloudflare(targets):
             raise SystemExit("Staging queue has an unexpected consumer")
         cf(f"/queues/{queue}/consumers/{consumer}", "DELETE")
         print("Detached staging queue consumer", flush=True)
-    for kind in ("domains", "queues", "containers", "workers", "hyperdrive", "buckets"):
+    for kind in ("domains", "containers", "workers", "queues", "hyperdrive", "buckets"):
         for item in targets[kind]:
             if kind == "workers":
                 path = f"/workers/scripts/{item}"
