@@ -96,6 +96,8 @@
   flex-shrink: 0;
 }
 .practice-catalog {
+  /* Keep the filter's scroll position when the results shrink. */
+  min-block-size: calc(100dvh - var(--navigation-height) - var(--space-6));
   background: transparent;
 }
 .practice-catalog .data-table thead th:first-child {

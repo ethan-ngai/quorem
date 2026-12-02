@@ -55,6 +55,7 @@ export function PracticeBrowser() {
       ...options,
     });
   };
+  const updateFilters = (change: Partial<CatalogSearch>) => update(change, { resetScroll: false });
   const query = useServerSearch(
     search.q ?? "",
     (q) => update({ q: q || undefined }, { replace: true }),
@@ -175,7 +176,7 @@ export function PracticeBrowser() {
         <div className="practice-filters">
           <CatalogFilters
             search={search}
-            update={update}
+            update={updateFilters}
             showKind={false}
             topics={topics}
             foundationalTopics={foundationalTopics}
@@ -286,7 +287,7 @@ export function PracticeBrowser() {
                   </p>
                   <CompanyFilter
                     search={search}
-                    update={update}
+                    update={updateFilters}
                     companies={companies}
                     companyFacets={companyFacets}
                   />
