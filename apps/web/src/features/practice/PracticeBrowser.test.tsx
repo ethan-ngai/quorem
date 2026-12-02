@@ -121,7 +121,15 @@ it("shows company logos without text and describes every selected company", asyn
   expect(trigger?.[0]).toContain('aria-description="Exclude Apple, Google, Unknown"');
   expect(trigger?.[1]).toContain("apple.svg");
   expect(trigger?.[1]).toContain("google.svg");
-  expect(trigger?.[1]).toContain("lucide-building");
+  expect(trigger?.[1]).not.toContain("lucide-building");
+  expect(trigger?.[1]?.replace(/<[^>]*>/gu, "")).toBe("");
+});
+
+it("uses one building icon when none of the selected companies have a logo", async () => {
+  const html = await renderPractice(null, "/practice?company=Other%2CUnknown");
+  const trigger = html.match(/<button[^>]*aria-label="Companies"[^>]*>(.*?)<\/button>/u);
+  expect(trigger?.[0]).toContain('aria-description="Other, Unknown"');
+  expect(trigger?.[1]?.match(/lucide-building-2/gu)).toHaveLength(1);
   expect(trigger?.[1]?.replace(/<[^>]*>/gu, "")).toBe("");
 });
 

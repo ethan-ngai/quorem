@@ -68,6 +68,10 @@ export function CompanyFilter({
   companyFacets?: CompanyFacet[];
 }) {
   const selected = filterValues(search.company);
+  const selectedLogos = selected.flatMap((name) => {
+    const icon = companyIcon(name);
+    return icon ? [{ name, icon }] : [];
+  });
   const known = new Set(companies);
   const missing = selected.filter((name) => !known.has(name));
   const option = (name: string, count?: number) => ({
@@ -99,16 +103,14 @@ export function CompanyFilter({
           heading={
             selected.length > 0 && search.companyMatch === "not" && <CircleSlash size={16} />
           }
-          items={selected.length > 0 ? selected : [null]}
-          getKey={(name) => name}
-          renderRow={(name) =>
-            name === null ? (
+          items={selectedLogos.length > 0 ? selectedLogos : [null]}
+          getKey={(logo) => logo?.name}
+          renderRow={(logo) =>
+            logo?.icon ?? (
               <>
                 <Building2 size={16} />
-                <span>{companyFilterLabel}</span>
+                {selected.length === 0 && <span>{companyFilterLabel}</span>}
               </>
-            ) : (
-              (companyIcon(name) ?? <Building2 size={16} />)
             )
           }
         />
